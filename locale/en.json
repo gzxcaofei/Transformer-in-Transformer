@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Dialectic Audit",
+    "description": "Treats subject-predicate inversion as a checkable mediation graph: frozen rules, receipts, with memory and knowledge-base interfaces.",
+    "detail": "docs/DETAIL.md"
+  }
+}

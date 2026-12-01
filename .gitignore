@@ -1,1 +1,9 @@
 node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+torchinductor_work/
+.DS_Store
+Thumbs.db

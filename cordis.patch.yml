@@ -1,0 +1,8 @@
+- insert:
+    - id: dialectic-audit
+      name: '@local/dialectic-audit'
+      config:
+        storageDir: 'C:/Users/work/Documents/AI workspace/.dsh-dialectic'
+        # Active implementations and the enable switch live in
+        # .dsh-dialectic/settings.json; the workflow stays fixed.
+        # The merged SRL layer defaults to nltp-stanza when available.

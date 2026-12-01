@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Dialectic Audit">
+  <rect width="64" height="64" rx="14" fill="#111827"/>
+  <circle cx="32" cy="17" r="6" fill="none" stroke="#93c5fd" stroke-width="2"/>
+  <circle cx="17" cy="45" r="6" fill="none" stroke="#93c5fd" stroke-width="2"/>
+  <circle cx="47" cy="45" r="6" fill="none" stroke="#93c5fd" stroke-width="2"/>
+  <path d="M32 23 L21 39 M32 23 L43 39 M23 45 L41 45" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+  <path d="M27 45 L31 49 L39 40" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
