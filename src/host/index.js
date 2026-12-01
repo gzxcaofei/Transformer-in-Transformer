@@ -5,7 +5,8 @@ import { registerNltpStanzaHttpProvider } from '../semantic/http-providers.js'
 import { createPreStepHandler } from './pre-step.js'
 import { registerUiRoutes } from './ui-routes.js'
 
-export function apply(ctx, config = {}) {
+export function apply(ctx, config) {
+  config = config || {}
   // 可移植默认：没有配置 storageDir 时落在 ~/.dsh-dialectic，而不是进程 cwd。
   const storageDir = config.storageDir || path.join(os.homedir(), '.dsh-dialectic')
   const cfg = { ...config, storageDir }
