@@ -14,9 +14,6 @@
     "philosophy"
   ],
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/gzxcaofei/Transformer-in-Transformer.git" },
-  "homepage": "https://github.com/gzxcaofei/Transformer-in-Transformer#readme",
-  "bugs": { "url": "https://github.com/gzxcaofei/Transformer-in-Transformer/issues" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

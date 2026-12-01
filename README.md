@@ -88,7 +88,6 @@ dsh plugin --profile web add github:gzxcaofei/Transformer-in-Transformer
 ```
 
 > 仓库已带 `dsh-plugin` topic、根目录 `package.json`，并按 DeepSeek Harness Plugin 规范导出 `apply(ctx)`。
-> DSH 内置「插件中心」只展示已发布到 npm 的包（`dsh plugin --profile web add <包名>`）；本仓库当前走上面的 `github:` 源码安装，发布 npm 后命令会换成包名。
 
 开发时可以手动以 `link:` 方式挂载本目录：
 
