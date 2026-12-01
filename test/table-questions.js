@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { runPipeline } from '../src/core/pipeline.js'
 import { makeStore } from '../src/store/store.js'
 
-const store = makeStore('C:/Users/work/Documents/AI workspace/.dsh-dialectic')
+const store = makeStore(process.env.DIALECTIC_STORE || '.dsh-dialectic')
 const kb = store.loadKb()
 const questions = [
   '这篇文章中，指出了彻底的怀疑论者同样是有前提的，这个前提是什么?回答其原话，并简介其前后推理和背景',

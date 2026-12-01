@@ -2,7 +2,7 @@ import { makeStore } from '../src/store/store.js'
 import { searchChunks } from '../src/core/cosine.js'
 import { buildTable } from '../src/core/table.js'
 
-const store = makeStore('C:/Users/work/Documents/AI workspace/.dsh-dialectic')
+const store = makeStore(process.env.DIALECTIC_STORE || '.dsh-dialectic')
 const kb = store.loadKb()
 console.log('chunks', kb.chunks.length, 'first type', typeof kb.chunks[0])
 

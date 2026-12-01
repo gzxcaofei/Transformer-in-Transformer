@@ -81,7 +81,16 @@ inversion.relationConfidenceMin = 0.70
 
 ## 安装
 
-1. 把本目录以 `link:` 方式加入 DSH profile 的依赖与 bundles：
+一条命令装进 profile，不需要克隆仓库：
+
+```bash
+dsh plugin --profile web add github:gzxcaofei/Transformer-in-Transformer
+```
+
+> 仓库已带 `dsh-plugin` topic、根目录 `package.json`，并按 DeepSeek Harness Plugin 规范导出 `apply(ctx)`。
+> DSH 内置「插件中心」只展示已发布到 npm 的包（`dsh plugin --profile web add <包名>`）；本仓库当前走上面的 `github:` 源码安装，发布 npm 后命令会换成包名。
+
+开发时可以手动以 `link:` 方式挂载本目录：
 
 ```json
 {
@@ -90,13 +99,14 @@ inversion.relationConfidenceMin = 0.70
 }
 ```
 
-2. 启动 SRL 服务（中文用 N-LTP，德/英用 Stanza；不引入 embedding）：
+然后启动 SRL 服务（中文 N-LTP，德/英 Stanza；不引入 embedding）：
 
 ```powershell
 dsh-dialectic\.venv\Scripts\python.exe semantic\srl_server.py   # 127.0.0.1:8002
 ```
 
-3. 重启 DSH。入口在 **设置 → 插件 → 辩证检验**：插件开关、上传语料、更新、回退、一键初始化。
+重启 DSH，入口在 **设置 → 插件 → 辩证检验**：插件开关、上传语料、更新、回退、一键初始化。
+数据目录默认 `~/.dsh-dialectic`，可在 profile 的 `cordis.patch.yml` 里按 id 覆盖 `storageDir`。
 
 SRL 不可用时会自动退回结构与中心性判定，不会调用 LLM。
 
