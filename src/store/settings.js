@@ -2,49 +2,49 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  enabled: true,
-  lexical: 'tfidf',
-  srl: 'nltp-stanza',
-  topK: 6,
-  inversion: Object.freeze({
-    subjectShareMin: 0.6,
-    relationConfidenceMin: 0.7
-  })
+  // Optional local syntax provider; null uses the built-in parser only.
+  // The settings panel starts the bundled service when this is enabled.
+  srl: null,
+  // What happens when no human can be asked (headless, SDK, scheduled runs):
+  // 'skip' leaves the table as it is, 'accept' writes the computed reading.
+  unattended: 'skip',
+  inversion: Object.freeze({ subjectShareMin: 0.6, relationConfidenceMin: 0.7 })
 })
 
-export function settingsFile(storageDir) {
-  return path.join(storageDir, 'settings.json')
+const file = storageDir => path.join(storageDir, 'settings.json')
+
+const ratio = (value, fallback) => {
+  const number = Number(value)
+  return Number.isFinite(number) && number >= 0 && number <= 1 ? number : fallback
 }
 
-function mergeSettings(base, patch) {
+function sanitize(data) {
+  const source = data && typeof data === 'object' ? data : {}
+  const base = DEFAULT_SETTINGS
   return {
-    ...base,
-    ...patch,
-    inversion: { ...base.inversion, ...(patch.inversion || {}) }
+    srl: source.srl === null || typeof source.srl === 'string' ? source.srl : base.srl,
+    unattended: source.unattended === 'accept' ? 'accept' : 'skip',
+    inversion: {
+      subjectShareMin: ratio(source.inversion?.subjectShareMin, base.inversion.subjectShareMin),
+      relationConfidenceMin: ratio(source.inversion?.relationConfidenceMin, base.inversion.relationConfidenceMin)
+    }
   }
 }
 
 export function loadSettings(storageDir) {
   try {
-    const data = JSON.parse(fs.readFileSync(settingsFile(storageDir), 'utf8'))
-    // Removed fields from older files.
-    delete data.semantic
-    delete data.gates
-    delete data.toolBudgetTokens
-    delete data.autoUpdate
-    return mergeSettings({ ...DEFAULT_SETTINGS }, data)
+    return sanitize(JSON.parse(fs.readFileSync(file(storageDir), 'utf8')))
   } catch {
-    return mergeSettings({ ...DEFAULT_SETTINGS }, {})
+    return sanitize({})
   }
 }
 
 export function saveSettings(storageDir, patch) {
   const current = loadSettings(storageDir)
-  const next = mergeSettings(current, patch)
-  delete next.gates
-  delete next.toolBudgetTokens
-  delete next.autoUpdate
+  const next = sanitize({ ...current, ...patch, inversion: { ...current.inversion, ...(patch?.inversion || {}) } })
   fs.mkdirSync(storageDir, { recursive: true })
-  fs.writeFileSync(settingsFile(storageDir), JSON.stringify(next, null, 2), 'utf8')
+  const temp = `${file(storageDir)}.${process.pid}.tmp`
+  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  fs.renameSync(temp, file(storageDir))
   return next
 }

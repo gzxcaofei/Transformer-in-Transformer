@@ -1,8 +1,8 @@
 - insert:
-    - id: dialectic-audit
-      name: '@local/dialectic-audit'
+    - id: transformer-in-transformer
+      name: 'transformer-in-transformer'
       # storageDir 缺省为 ~/.dsh-dialectic（见 src/host/index.js）。
       # 需要自定义时，在 profile 的 cordis.patch.yml 里按 id 覆盖，例如：
-      #   - id: dialectic-audit
+      #   - id: transformer-in-transformer
       #     config: { storageDir: '/your/path/.dsh-dialectic' }
       config: {}

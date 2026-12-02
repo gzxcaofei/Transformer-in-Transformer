@@ -1,9 +1,8 @@
 {
-  "name": "@local/dialectic-audit",
-  "version": "0.6.0",
-  "private": true,
+  "name": "transformer-in-transformer",
+  "version": "0.7.0",
   "type": "module",
-  "description": "Dialectic audit: pre-step structural table injection, pure-math inversion detection, confirmation, and rollback.",
+  "description": "Transformer in Transformer — 这是将辩证法原则形式化的一个尝试和成果。 / An attempt and result of formalizing dialectical principles.",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -11,12 +10,21 @@
     "hegel",
     "attention",
     "transformer",
-    "philosophy"
+    "memory"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gzxcaofei/Transformer-in-Transformer.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -24,19 +32,31 @@
     "index.js",
     "client.js",
     "src",
+    "semantic",
     "cordis.patch.yml",
     "locale",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\""
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   }
 }
