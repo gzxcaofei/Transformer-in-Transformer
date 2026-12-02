@@ -1,200 +1,225 @@
-"""N-LTP (Chinese) + Stanza (German/English) SRL/dependency service.
+"""Local syntax service for the Transformer in Transformer kernel.
 
-Install:
-  pip install -U fastapi uvicorn ltp stanza
+  Chinese          N-LTP   segmentation, POS, dependency, SRL (A0 / A1)
+  German, English  Stanza  Universal Dependencies (nsubj / obj / obl / nmod)
 
-Run:
-  python semantic/srl_server.py
+Standard-library HTTP server on 127.0.0.1; models load on first use and are
+cached under ~/.dsh-dialectic/models. Nothing leaves the machine except the
+first model download.
 
-The plugin's default `nltp-stanza` provider routes Chinese to N-LTP and
-German/English to Stanza on :8002. Models are lazy-loaded into the workspace
-cache on first use.
+  GET  /health
+  POST /warm      {"lang": "zh" | "de" | "en"}: load an engine ahead of the first question
+  POST /analyze   {"text": "...", "engine": "nltp" | "stanza", "lang": "zh" | "de" | "en"}
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from fastapi import FastAPI
-from pydantic import BaseModel
-
-WORKSPACE = Path(__file__).resolve().parent.parent.parent
-CACHE_ROOT = Path(os.environ.get("DIALECTIC_CACHE_DIR", WORKSPACE / ".dsh-dialectic"))
-HF_CACHE = Path(os.environ.get("HF_HOME", CACHE_ROOT / "hf-cache"))
-STANZA_DIR = Path(os.environ.get("STANZA_RESOURCES_DIR", CACHE_ROOT / "stanza-cache"))
-HF_CACHE.mkdir(parents=True, exist_ok=True)
-STANZA_DIR.mkdir(parents=True, exist_ok=True)
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("DIALECTIC_SRL_PORT", "8002"))
+CACHE = Path(os.environ.get("DIALECTIC_CACHE_DIR", Path.home() / ".dsh-dialectic" / "models"))
+HF_CACHE = Path(os.environ.get("HF_HOME", CACHE / "hf"))
+STANZA_CACHE = Path(os.environ.get("STANZA_RESOURCES_DIR", CACHE / "stanza"))
 os.environ.setdefault("HF_HOME", str(HF_CACHE))
-os.environ.setdefault("TRANSFORMERS_CACHE", str(HF_CACHE))
-os.environ.setdefault("STANZA_RESOURCES_DIR", str(STANZA_DIR))
+os.environ.setdefault("STANZA_RESOURCES_DIR", str(STANZA_CACHE))
 
-app = FastAPI(title="dialectic-srl")
+LTP_MODEL = os.environ.get("DIALECTIC_LTP_MODEL", "LTP/small")
+STANZA_PACKAGE = os.environ.get("DIALECTIC_STANZA_PACKAGE", "default")
+MAX_BODY = 256 * 1024
+MAX_SENTENCES = 40
+SENTENCE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]*")
 
-_nltp = None
-_stanza: dict[str, object] = {}
-
-
-class AnalyzeRequest(BaseModel):
-    text: str
-    engine: str = "nltp"
-    candidates: list[dict] = []
-    cosine: dict[str, float] = {}
-    table: dict = {}
+# One lock per engine: loading Stanza must not hold a Chinese question.
+_locks = {"nltp": threading.Lock(), "stanza": threading.Lock()}
+_ltp = None
+_stanza: dict = {}
 
 
-def candidate_actions(req: AnalyzeRequest):
-    actions = []
-    for candidate in req.candidates:
-        term = candidate.get("term", "")
-        score = float(req.cosine.get(term, candidate.get("score", 0)) or 0)
-        actions.append({
-            "term": term,
-            "type": candidate.get("type"),
-            "similarity": round(score, 4),
-            "action": "boost" if score >= 0.5 else "keep",
-        })
-    return actions
-
-
-def get_nltp():
-    global _nltp
-    if _nltp is None:
+def load_ltp():
+    global _ltp
+    if _ltp is None:
         from ltp import LTP
 
-        _nltp = LTP("LTP/small")
-    return _nltp
+        HF_CACHE.mkdir(parents=True, exist_ok=True)
+        _ltp = LTP(LTP_MODEL)
+    return _ltp
 
 
-def get_stanza(lang: str):
-    import stanza
-
+def load_stanza(lang):
     if lang not in _stanza:
-        stanza.download(lang, model_dir=str(STANZA_DIR), processors="tokenize,pos,lemma,depparse", verbose=False)
-        _stanza[lang] = stanza.Pipeline(
-            lang,
-            dir=str(STANZA_DIR),
-            processors="tokenize,pos,lemma,depparse",
-            download_method=None,
-            verbose=False,
-        )
+        import stanza
+
+        STANZA_CACHE.mkdir(parents=True, exist_ok=True)
+        options = dict(package=STANZA_PACKAGE, processors="tokenize,mwt,pos,lemma,depparse", verbose=False)
+        try:
+            _stanza[lang] = stanza.Pipeline(lang, dir=str(STANZA_CACHE), download_method=None, **options)
+        except Exception:
+            stanza.download(lang, model_dir=str(STANZA_CACHE), **options)
+            _stanza[lang] = stanza.Pipeline(lang, dir=str(STANZA_CACHE), download_method=None, **options)
     return _stanza[lang]
 
 
-def nltp_payload(req: AnalyzeRequest):
-    ltp = get_nltp()
-    output = ltp.pipeline(req.text, tasks=["cws", "pos", "srl", "dep"])
-    words = list(output.cws or [])
-    pos = list(output.pos or [])
-    dep = output.dep or {}
-    heads = list(dep.get("head", [])) if isinstance(dep, dict) else []
-    labels = list(dep.get("label", [])) if isinstance(dep, dict) else []
+def split_zh(text):
+    return [part.strip() for part in SENTENCE.findall(text) if part.strip()][:MAX_SENTENCES]
 
-    tokens = []
-    for index, word in enumerate(words):
-        tokens.append({
-            "id": index + 1,
-            "text": word,
-            "upos": pos[index] if index < len(pos) else None,
-            "deprel": labels[index] if index < len(labels) else None,
-            "head": heads[index] if index < len(heads) else None,
-        })
 
-    frames = []
-    for frame in output.srl or []:
+def token_span(words, text, used=()):
+    """Token range whose surface is `text`; LTP pipelines return text, not indices."""
+    for beg in range(len(words)):
+        surface = ""
+        for end in range(beg, len(words)):
+            surface += words[end]
+            if surface == text and (beg, end) not in used:
+                return beg, end
+            if len(surface) >= len(text):
+                break
+    return None
+
+
+def read_frames(frames, words):
+    rows, seen = [], []
+    for frame in frames or []:
+        index = frame.get("index")
+        if index is None:
+            span = token_span(words, str(frame.get("predicate", "")), seen)
+            if span is None:
+                continue
+            seen.append(span)
+            index = span[1]
         arguments = []
-        for argument in frame.get("arguments", []):
-            if len(argument) >= 4:
-                arguments.append({
-                    "type": argument[0],
-                    "beg": int(argument[2]),
-                    "end": int(argument[3]),
+        for item in frame.get("arguments", []):
+            if len(item) >= 4:
+                span = (int(item[2]), int(item[3]))
+            else:
+                span = token_span(words, str(item[1]))
+            if span:
+                arguments.append({"type": item[0], "beg": span[0], "end": span[1]})
+        rows.append({"predicate": int(index), "arguments": arguments})
+    return rows
+
+
+def analyze_zh(text):
+    sentences = split_zh(text)
+    if not sentences:
+        return []
+    output = load_ltp().pipeline(sentences, tasks=["cws", "pos", "dep", "srl"])
+    rows = []
+    for index, sentence in enumerate(sentences):
+        words, tags = output.cws[index], output.pos[index]
+        dep, frames = output.dep[index], output.srl[index]
+        tokens, cursor = [], 0
+        for i, word in enumerate(words):
+            start = sentence.find(word, cursor)
+            start = cursor if start < 0 else start
+            cursor = start + len(word)
+            tokens.append({
+                "id": i + 1, "text": word, "upos": tags[i],
+                "head": int(dep["head"][i]), "deprel": dep["label"][i],
+                "start": start, "end": cursor,
+            })
+        rows.append({
+            "text": sentence,
+            "tokens": tokens,
+            "srl": read_frames(frames, words),
+        })
+    return rows
+
+
+def analyze_latin(text, lang):
+    rows = []
+    for sentence in load_stanza(lang)(text).sentences[:MAX_SENTENCES]:
+        base = sentence.tokens[0].start_char or 0
+        tokens = []
+        for token in sentence.tokens:
+            for word in token.words:
+                start = word.start_char if word.start_char is not None else token.start_char
+                end = word.end_char if word.end_char is not None else token.end_char
+                tokens.append({
+                    "id": word.id, "text": word.text, "upos": word.upos,
+                    "head": word.head, "deprel": word.deprel,
+                    "start": start - base, "end": end - base,
                 })
-        frames.append({
-            "predicate": int(frame.get("index", -1)),
-            "arguments": arguments,
-        })
-
-    sentence = {
-        "text": "".join(words),
-        "tokens": tokens,
-        "srl": frames,
-        "dep": [
-            {"id": token["id"], "head": token["head"], "rel": token["deprel"]}
-            for token in tokens
-        ],
-    }
-    return {
-        "engine": "nltp",
-        "tokens": words,
-        "srl": frames,
-        "dep": dep,
-        "sentences": [sentence],
-        "refined": candidate_actions(req),
-    }
+        rows.append({"text": sentence.text, "tokens": tokens})
+    return rows
 
 
-def stanza_lang(text: str) -> str:
-    if any(ch in text for ch in "äöüßÄÖÜ"):
-        return "de"
-    words = {word.strip(".,;:!?()[]{}\"'").lower() for word in text.split()}
-    german = {"der", "die", "das", "und", "ist", "sind", "ein", "eine", "einer", "des", "von", "mit", "als", "nicht", "sich", "wird", "durch", "auch", "zu", "den", "dem"}
-    return "de" if words & german else "en"
+def language(payload):
+    lang = payload.get("lang")
+    if payload.get("engine") == "stanza" or lang in ("de", "en"):
+        return "de" if lang == "de" else "en"
+    return "zh"
 
 
-def stanza_payload(req: AnalyzeRequest):
-    lang = stanza_lang(req.text)
-    doc = get_stanza(lang)(req.text)
-    tokens = []
-    sentences = []
-    for sentence in doc.sentences:
-        sentence_tokens = []
-        for word in sentence.words:
-            token = {
-                "id": word.id,
-                "text": word.text,
-                "upos": word.upos,
-                "deprel": word.deprel,
-                "head": word.head,
-            }
-            tokens.append(token)
-            sentence_tokens.append(token)
-        sentences.append({
-            "text": sentence.text,
-            "tokens": sentence_tokens,
-            "dep": [
-                {"id": token["id"], "head": token["head"], "rel": token["deprel"]}
-                for token in sentence_tokens
-            ],
-        })
-    return {
-        "engine": "stanza",
-        "lang": lang,
-        "tokens": tokens,
-        "sentences": sentences,
-        "refined": candidate_actions(req),
-    }
+def warm(payload):
+    lang = language(payload)
+    with _locks["nltp" if lang == "zh" else "stanza"]:
+        load_ltp() if lang == "zh" else load_stanza(lang)
+    return {"ok": True, "lang": lang}
 
 
-@app.post("/analyze")
-def analyze(req: AnalyzeRequest):
-    if req.engine == "nltp":
-        return nltp_payload(req)
-    return stanza_payload(req)
+def analyze(payload):
+    text = str(payload.get("text") or "")
+    lang = language(payload)
+    engine = "nltp" if lang == "zh" else "stanza"
+    if not text.strip():
+        return {"engine": engine, "lang": lang, "sentences": []}
+    with _locks[engine]:
+        sentences = analyze_zh(text) if lang == "zh" else analyze_latin(text, lang)
+    return {"engine": engine, "lang": lang, "sentences": sentences}
 
 
-@app.get("/health")
-def health():
-    return {
-        "ok": True,
-        "engines": ["nltp", "stanza"],
-        "cache": str(CACHE_ROOT),
-        "nltp_loaded": _nltp is not None,
-        "stanza_loaded": sorted(_stanza.keys()),
-    }
+class Handler(BaseHTTPRequestHandler):
+    server_version = "dialectic-srl"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, value):
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def trusted(self):
+        # A web page must not reach the service through DNS rebinding.
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        return host in ("127.0.0.1", "localhost", "::1") and not self.headers.get("Origin")
+
+    def do_GET(self):
+        if not self.trusted():
+            return self.reply(403, {"ok": False})
+        if self.path != "/health":
+            return self.reply(404, {"ok": False})
+        self.reply(200, {"ok": True, "nltp": _ltp is not None, "stanza": sorted(_stanza)})
+
+    def do_POST(self):
+        if not self.trusted():
+            return self.reply(403, {"ok": False})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            return self.reply(413, {"ok": False})
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            if self.path == "/warm":
+                return self.reply(200, warm(payload))
+            if self.path == "/analyze":
+                return self.reply(200, analyze(payload))
+            return self.reply(404, {"ok": False})
+        except Exception as error:  # the kernel falls back to its own parser
+            print(f"{self.path}: {error!r}", file=sys.stderr, flush=True)
+            return self.reply(500, {"ok": False, "error": type(error).__name__})
 
 
 if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="127.0.0.1", port=8002)
+    print(f"dialectic-srl on http://{HOST}:{PORT}", flush=True)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

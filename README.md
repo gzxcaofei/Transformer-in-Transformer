@@ -1,139 +1,157 @@
 # Transformer in Transformer
 
-**辩证检验（Dialectic Audit）** · 把「必须在每个环节那里逗留」写成可执行的上下文结构。
+**Transformer in Transformer** · 这是将辩证法原则形式化的一个尝试和成果。一个 DSH（DeepSeek Harness）记忆插件：记的不是说过的话，而是论证的结构。
 
 > 意识的发展不过是精神的活动和对自己的回忆。
 > —— 黑格尔《精神现象学》
 
-一个 DSH（DeepSeek Harness）插件：在模型作答之前的 `agent/pre-step` 环节，用纯数学计算出一张 27 项的结构表（Q 检验 / M 记忆 / P 呈现），判定主谓颠倒，必要时请求人工确认，然后把整张表作为隐藏的上下文通知注入——模型不必被要求「辩证地思考」，它被放进一个辩证地组织过的上下文里。
+提问之后、模型思考之前，插件用纯数学算出一张 27 项的结构表（Q 检验 / M 记忆 / P 呈现）。它不信修辞，只信余弦中心性与句法：谁真正统摄这段话，谁只是占据了主语的位置。二者错位，就打断，把证据和变动分数交给人裁决；人确认之后，这张表作为提问的一部分进入模型。
 
-- 不是工具：不在模型工具列表中注册任何 tool
-- 不是提示词：没有系统提示词，表由计算产出、由人确认
-- 不调用 LLM：词法余弦 + 句法角色（SRL），全程本地纯数学
+- 不是工具：模型的工具列表里没有它
+- 不是提示词：没有系统提示词，注入的只有数据
+- 不调用模型：词频、余弦、依存 / SRL，全在本地，裁决之前模型不消耗 token
 
 ---
 
 ## 为什么叫 Transformer in Transformer
 
-两层意思，一层是辩证法的，一层是注意力机制的。
+**辩证的。** 正题到反题的变换没有结束，它还要被反题到合题的变换所变换。每一次提问都改变表，表又规定下一次提问。
 
-**辩证的**：否定之否定。第一次变换（正题→反题）并没有结束，它还要被第二次变换（反题→合题）所变换；每一次「变形」都被下一次变形所规定。表在每一轮对话里被重算、被比较、被确认或回退——变换套着变换。
-
-**工程的**：注意力是嵌套的。外层是会话的记忆（M 表跨轮累积），内层是这个会话里 27 格结构自身的注意力（Q 在 M 上取用，结果投影为 P）。内层的输出成为外层上下文的偏置——一个 Transformer 在另一个 Transformer 里面。
-
----
-
-## 辩证法的四个环节，落成了四段代码
-
-| 黑格尔的环节 | 插件里的实现 |
-| --- | --- |
-| **在每个环节那里逗留** | 27 项全量表，不压缩、不摘要、不截断；pre-step 静默注入 |
-| **颠倒（Verkehrung）** | 真主题与声称主题错位时判定 inversion：主位占比 ≥ 0.60 且关系置信 ≥ 0.70 |
-| **否定与扬弃** | 首次建表或核心字段大变动 → 人工确认；否则静默落库；确认/取消都可回退 |
-| **相互承认** | 模型不能改表；表只由计算产生、由人确认——双方的确定性互相被承认，才成为真理 |
-
-「颠倒」不是修辞。它是可判定的：SRL 给出的 A0（施事）/A1（受事）与依存句法的 `nsubj/obj/attr` 决定「谁在说谁」；当被谈论的主题实际占据了谓词位置，主位与述位就互换了。没有 SRL 时，退回结构回退——表内 `check.X` 是否先于 `check.E`、真主题落在 `middle/predicate/background` 的哪一层、主题中心性差距。
-
----
-
-## 注意力机制：Q / M / P
-
-27 项 = 3 × 9。三张表对应注意力里的三个角色：
-
-| 表 | 9 项 | 注意力中的对应 |
-| --- | --- | --- |
-| **Q（检验）** | check / answer / derive × X / E / M 的概念与角色 | query：这一轮到底在问什么 |
-| **M（记忆）** | 真主题、声称主题、关系、模式、证据、状态、`stable_key`、`scope`、`version` | key-value memory：跨轮保持的结构 |
-| **P（呈现）** | 结构、语气、引用、主题复位、术语、例子、结论、过渡、证明 | output：以什么形式说出去 |
-
-三层选择-绑定：
-
-1. **结构注意力**——27 格内部的 select-and-bind；内层 block。
-2. **会话注意力**——M 表跨轮检索，记忆更新与回退；外层 block。
-3. **角色注意力**——SRL 的 A0/A1 与依存角色，决定主谓是否颠倒；这是判定层。
-
-注入方式是**注意力偏置**，不是用户消息正文：表以 `source.kind = 'dialectic-audit'`、`form = 'notice'` 的隐藏上下文消息进入，UI 默认只显示一行摘要，展开才看到全表。
-
----
-
-## 运行链路
+**工程的。** 27 = 3 × 3 × 3。Q 是 query，M 是跨轮保持的 key / value，P 是输出：
 
 ```text
-用户提问
-  -> agent/pre-step 截获
-  -> 纯数学计算 Q/M/P 27 项
-  -> 颠倒判定 + 核心字段变化判定
-  -> needPopup = true（首次建表 / 大变动）? 人工确认 : 静默落库
-  -> 插入一条隐藏的 dialectic-audit notice（内含全量 table27）
-  -> 模型开始思考 / 回答
+P = ρ · Attn(Q, M, M) + (1 − ρ) · Q
 ```
 
-判定的阈值不是散落在代码里的魔法数，而是设置项：
+没有记忆时 ρ = 0，P 就是 Q，一切从同一性开始；记忆越多，ρ 越大，27 项越彼此差异。一个 Transformer 在另一个 Transformer 的输入里。
+
+| | check | answer | derive |
+| --- | --- | --- | --- |
+| **Q 检验** | 声称主词 · 谓词 · 错位项 | 主题 · 规定 · 例子 | 结论 · 前提 · 证明 |
+| **M 记忆** | 真主题 · 声称主题 · 关系 | 模式 · 证据 · 状态 | 稳定键 · 作用域 · 版本 |
+| **P 呈现** | 结构 · 语气 · 引用 | 主词复位 · 术语 · 例子 | 结论 · 过渡 · 证明 |
+
+---
+
+## 一次提问发生了什么
 
 ```text
-inversion.subjectShareMin      = 0.60
-inversion.relationConfidenceMin = 0.70
+用户：伦理如何规范算法？
+  │
+  ├─ 句法      规范(伦理 → 算法)；伦理占主位 1.00
+  ├─ 中心性    算法 1.00 / 伦理 0.81
+  ├─ 判定      声称主题 伦理，真主题 算法，attribute-of，置信 0.87 → 颠倒
+  │
+  ├─ 裁决卡片  采纳修正 ／ 保持原样        ← 到这里模型还没有收到任何请求
+  │
+  ├─ 写入      27 项 v1
+  └─ 模型      伦理如何规范算法？ + <table27 v="1"> 27 行
 ```
 
-`needPopup` 的规则只有一条：**首次建表**，或**检出颠倒且三个核心字段相对上一版发生变化**。其余情况静默落库。
+判定颠倒需要同时满足：声称主题 ≠ 真主题、关系为 `attribute-of`、主位占比 ≥ 0.60、关系置信 ≥ 0.70，且主语短语没有点明承载者（“算法的偏见来自哪里”不算）。
+
+弹出裁决只有两种情形：**首次建表**；**颠倒成立且核心字段（真主题 / 声称主题 / 关系）改变**。裁决过的一组不再询问。其余静默写入。
+
+公式、状态与边界见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ---
 
 ## 安装
 
-一条命令装进 profile，不需要克隆仓库：
-
 ```bash
 dsh plugin --profile web add github:gzxcaofei/Transformer-in-Transformer
 ```
 
-> 仓库已带 `dsh-plugin` topic、根目录 `package.json`，并按 DeepSeek Harness Plugin 规范导出 `apply(ctx)`。
+或下载发布包，解压后安装本地目录：
 
-开发时可以手动以 `link:` 方式挂载本目录：
-
-```json
-{
-  "dependencies": { "@local/dialectic-audit": "link:C:/path/to/dsh-dialectic" },
-  "dsh": { "profile": { "bundles": ["@local/dialectic-audit"] } }
-}
+```bash
+dsh plugin --profile web add /path/to/Transformer-in-Transformer
 ```
 
-然后启动 SRL 服务（中文 N-LTP，德/英 Stanza；不引入 embedding）：
+桌面版：**插件 → 添加插件**，填入 GitHub 地址或本地目录。安装后重启 DSH。
 
-```powershell
-dsh-dialectic\.venv\Scripts\python.exe semantic\srl_server.py   # 127.0.0.1:8002
+需要 DSH 0.2.0 以上、Node 22 以上。没有第三方运行时依赖。
+
+### SRL 句法服务（可选）
+
+在 **设置 → 插件 → Transformer in Transformer** 里打开 **本地 SRL 句法服务**。首次开启时插件会自动：
+
+1. 找到可用的 Python（优先 DSH 自带 Python，也可用 `DIALECTIC_PYTHON` 指定）；
+2. 在 `~/.dsh-dialectic/venv` 建立私有环境并安装 `semantic/requirements.txt`；
+3. 启动 N-LTP（中文）/ Stanza（德、英）服务，监听 8002；
+4. 自动下载模型。
+
+首次配置可能需要几分钟；状态会显示“正在配置环境并启动”。运行后服务日志在 `~/.dsh-dialectic/srl.log`。关闭开关会停止由插件启动的服务。
+启动失败时面板会给出退出码、日志末尾和日志路径；删掉 `~/.dsh-dialectic/venv/.requirements-ready` 后重新开启，会重新安装依赖。
+
+也可以手动启动：
+
+```bash
+sh semantic/start.sh                                             # macOS / Linux
+powershell -ExecutionPolicy Bypass -File semantic\start.ps1      # Windows
 ```
 
-重启 DSH，入口在 **设置 → 插件 → 辩证检验**：插件开关、上传语料、更新、回退、一键初始化。
-数据目录默认 `~/.dsh-dialectic`，可在 profile 的 `cordis.patch.yml` 里按 id 覆盖 `storageDir`。
+服务没有启动时自动使用内置句法。详见 [semantic/README.md](semantic/README.md)。
 
-SRL 不可用时会自动退回结构与中心性判定，不会调用 LLM。
+---
+
+## 使用
+
+**设置 → 内置插件 → Transformer in Transformer**，或 **插件 → Transformer in Transformer** 的详情页：
+
+| 操作 | 作用 |
+| --- | --- |
+| 本地 SRL 服务 | 可选；开启后自动安装 Python 环境并启动 N-LTP/Stanza，关闭时停止插件启动的服务 |
+| 会话 | 下拉只列当前/历史会话（含技术性提问），默认勾选最近的对话，勾选即参与更新或回退 |
+| 读取文件并更新 | 选文件（`.txt`/`.md`/`.doc`/`.docx`，≤32 MB）→ 把文件内容当作**一次提问**来计算并写表（与所选会话无关）；**文件与文本都不保存** |
+| 回退 | 移除所选会话；27 项恢复到没有它们时的样子。彻底删除某个会话时，插件会自动回退它的记忆 |
+| 初始化 | 清空表、记忆与历史 |
+
+插件是 `agent/pre-step` 硬钩子：装好即生效，面板里没有开关；提问一进入，运算就在模型回答之前完成。
+
+文件解析只在本机进行：
+
+- `.txt` / `.md`：UTF-8、UTF-16、GB18030；
+- `.docx`：本地解包 `word/document.xml`，不依赖 Office；
+- `.doc`：调用本机 Word COM 另存/读取，需安装 Microsoft Word；
+- 非 Windows 系统只能用文本与 DOCX；`.doc` 需要本机 Word。
+
+数据在 `~/.dsh-dialectic`，可在 profile 的 `cordis.patch.yml` 里改：
+
+```yaml
+- id: transformer-in-transformer
+  name: 'transformer-in-transformer'
+  config:
+    storageDir: /your/path
+    srlEndpoint: http://127.0.0.1:8002
+```
+
+`settings.json`：
+
+| 键 | 默认 | 含义 |
+| --- | --- | --- |
+| `enabled` | `true` | 开关 |
+| `srl` | `null` | 句法引擎；`null` 只用内置句法；面板开启后写入 `nltp-stanza` |
+| `unattended` | `"skip"` | 无人可问时：`skip` 不写表，`accept` 写入 |
+| `inversion.subjectShareMin` | `0.6` | 主位占比阈值 |
+| `inversion.relationConfidenceMin` | `0.7` | 关系置信阈值 |
+
+从 0.6 升级：旧的表与记忆移到数据目录的 `legacy-0.6`，已上传的语料自动保留。
 
 ---
 
 ## 目录
 
 ```text
-dsh-dialectic/
-  index.js             宿主入口
-  client.js            设置页 UI
-  src/core/            matrix27、inversion、lexicon、cosine、rules、topic-role…
-  src/host/            pre-step、pending、commit、table-service、ui-routes
-  src/store/           settings、store
-  src/semantic/        lexical、srl、http-providers
-  semantic/            srl_server.py + 说明
-  docs/DETAIL.md       结构与计算链路的完整说明
-  test/                self-check
-  locale/              zh / en
+index.js  client.js        宿主入口、设置面板
+src/core/                  句法、余弦空间、主题判定、27 项、记忆折叠（纯函数）
+src/host/                  pre-step、裁决、唯一写入者、路由、会话读取
+src/store/                 只追加日志、语料、设置
+src/semantic/              句法引擎接口
+semantic/                  N-LTP / Stanza 服务
+docs/                      DESIGN.md 设计说明，DETAIL.md 插件页说明
+test/                      npm test
 ```
-
----
-
-## 状态
-
-- 版本 0.6.0（M2）：pre-step 静默注入、纯数学颠倒判定、人工确认、记忆更新/回退
-- 工作流已冻结；可替换的只有词法层与 SRL provider
-- 自检：`node test/self-check.js`
 
 ## 许可
 

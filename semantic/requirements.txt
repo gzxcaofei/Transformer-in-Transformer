@@ -1,0 +1,8 @@
+# Python 3.9 - 3.11. N-LTP 4.2.13 needs the older tokenizer API.
+ltp==4.2.13
+transformers==4.36.2
+huggingface_hub==0.19.4
+tokenizers==0.15.2
+numpy<2
+torch
+stanza>=1.8
