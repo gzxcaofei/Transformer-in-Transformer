@@ -1,6 +1,6 @@
 {
   "name": "transformer-in-transformer",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "Transformer in Transformer — 这是将辩证法原则形式化的一个尝试和成果。 / An attempt and result of formalizing dialectical principles.",
   "keywords": [
