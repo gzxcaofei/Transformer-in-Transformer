@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
 import test from 'node:test'
-import { createSrlService } from '../src/host/srl-service.js'
+import { createSrlService, resolveShell } from '../src/host/srl-service.js'
 import { tempDir } from './helpers.js'
+
+test('the start script resolves a shell that exists', () => {
+  const shell = resolveShell()
+  assert.equal(typeof shell, 'string')
+  assert.ok(shell.length > 0)
+  // PATH names are allowed only as the last resort; absolute paths must exist.
+  if (shell !== 'sh' && shell !== 'powershell.exe') assert.equal(fs.existsSync(shell), true, shell)
+})
 
 test('an already running local service is adopted instead of spawned', async t => {
   const server = http.createServer((req, res) => {

@@ -21,6 +21,19 @@ const START_DEADLINE = 5 * 60 * 1000
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// Windows resolves `powershell.exe` through PATH, and a 32-bit process cannot
+// see System32; try the real path first, then the redirected one, then PATH.
+export function resolveShell() {
+  if (process.platform !== 'win32') return 'sh'
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+  const candidates = [
+    path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    path.join(root, 'Sysnative', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    'powershell.exe'
+  ]
+  return candidates.find(candidate => candidate === 'powershell.exe' || fs.existsSync(candidate)) || 'powershell.exe'
+}
+
 function portOf(endpoint) {
   try { return Number(new URL(endpoint).port) || 8002 } catch { return 8002 }
 }
@@ -182,14 +195,18 @@ export function createSrlService({ storageDir, endpoint = 'http://127.0.0.1:8002
           DIALECTIC_SRL_PORT: String(port),
           DIALECTIC_VENV: venv || process.env.DIALECTIC_VENV || path.join(os.homedir(), '.dsh-dialectic', 'venv')
         }
-        const command = process.platform === 'win32'
-          ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-          : 'sh'
+        const command = resolveShell()
         const args = process.platform === 'win32'
           ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', START]
           : [START]
+        // spawn() reports ENOENT when the working directory is gone (an upgrade
+        // can remove it), so fall back to the data directory it always creates.
+        let cwd = storageDir
+        try { if (fs.statSync(ROOT).isDirectory()) cwd = ROOT } catch {}
+        if (!fs.existsSync(START)) throw new Error(`start script not found: ${START}`)
+        store.log({ event: 'srl-spawn', command, cwd, script: START })
         child = spawn(command, args, {
-          cwd: ROOT,
+          cwd,
           env,
           // On Windows a detached process loses the console PowerShell needs and
           // exits immediately with code 0; the tree is killed via taskkill instead.

@@ -36,6 +36,8 @@
 - 首次开启自动找 Python、建 `~/.dsh-dialectic/venv`、装依赖并启动 N-LTP / Stanza（8002）。
 - 安装阶段的 stderr 警告不再中止引导；失败时给出退出码与日志尾部；日志按 UTF-8 读写并逐次轮转。
 - `start.sh` 只有安装成功才写就绪标记。
+- 启动前解析可用的 PowerShell（System32 → Sysnative → PATH），不再依赖固定路径；
+  工作目录失效时退回数据目录，启动失败日志会记录命令与目录。
 
 ### 清理与测试
 
