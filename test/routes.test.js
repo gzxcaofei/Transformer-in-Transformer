@@ -81,6 +81,12 @@ test('no table value ever reaches the panel', async () => {
   assert.equal(body.sessions.find(item => item.id === 'live-1').turns, 1)
 })
 
+test('every route owns its path: the host keys routes by the exact path', () => {
+  const { routes } = setup()
+  const paths = routes.map(item => item.path)
+  assert.equal(new Set(paths).size, paths.length, paths.join(', '))
+})
+
 test('the optional SRL service is started and stopped from the panel', async () => {
   const { service, dir } = makeService()
   let starts = 0
@@ -106,8 +112,8 @@ test('the optional SRL service is started and stopped from the panel', async () 
   assert.equal(off.body.srl.enabled, false)
   assert.equal(service.settings().srl, null)
   assert.equal(stops, 1)
-  const statusRoute = routes.find(item => item.path.endsWith('/srl') && item.methods[0] === 'GET')
-  const statusBody = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/transformer-in-transformer/srl'))).json()
+  const statusRoute = routes.find(item => item.path.endsWith('/srl-state') && item.methods[0] === 'GET')
+  const statusBody = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/transformer-in-transformer/srl-state'))).json()
   assert.equal(statusBody.srl.state, 'starting')
 })
 

@@ -95,11 +95,19 @@ function hasHuman(ctx) {
   }
 }
 
-export function createConfirm(ctx) {
+export function createConfirm(ctx, channelOf = null) {
+  // ctx.get() throws for a service the plugin has not injected, and the old
+  // direct call turned every ruling into a silent "skip": no dialog, no table.
+  const speakerOf = () => {
+    if (typeof channelOf === 'function') {
+      try { const value = channelOf(); if (value) return value } catch {}
+    }
+    try { return ctx.get?.('userQuestions') ?? null } catch { return null }
+  }
   return {
     /** -> 'accept' | 'reject' | 'skip' | 'unattended' | 'aborted' */
     async ask({ agent, evidence, signal }) {
-      const channel = ctx.get?.('userQuestions')
+      const channel = speakerOf()
       if (!channel || typeof channel.ask !== 'function' || !hasHuman(ctx)) return 'unattended'
       const text = describeEvidence(evidence, languageOf(evidence.question) === 'zh' ? 'zh' : 'en')
       try {
