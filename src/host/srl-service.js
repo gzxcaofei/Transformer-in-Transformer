@@ -204,7 +204,7 @@ export function createSrlService({ storageDir, endpoint = 'http://127.0.0.1:8002
         let cwd = storageDir
         try { if (fs.statSync(ROOT).isDirectory()) cwd = ROOT } catch {}
         if (!fs.existsSync(START)) throw new Error(`start script not found: ${START}`)
-        store.log({ event: 'srl-spawn', command, cwd, script: START })
+        log({ event: 'srl-spawn', command, cwd, script: START })
         child = spawn(command, args, {
           cwd,
           env,
