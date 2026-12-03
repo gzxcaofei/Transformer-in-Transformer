@@ -89,6 +89,48 @@ test('passes through: later steps, rejected steps, aborted turns, subagents, no 
   assert.equal(injected(await child.run([user('伦理如何规范算法？')])).length, 0)
 })
 
+const EVIDENCE = {
+  question: '伦理如何规范算法？',
+  claimed: '伦理',
+  truth: '算法',
+  relation: 'attribute-of',
+  subjectShare: 0.8,
+  confidence: 0.9,
+  thresholds: { subjectShareMin: 0.6, relationConfidenceMin: 0.7 },
+  scores: { truth: 1, claimed: 0.8 },
+  triples: [],
+  engine: 'builtin',
+  change: { core: [], score: 0 }
+}
+
+test('the host question channel is asked, and its answer becomes the ruling', async () => {
+  const asked = []
+  const channel = {
+    ask: async request => {
+      asked.push(request)
+      return { answers: [{ id: 'transformer-in-transformer', selected: ['写入'] }] }
+    }
+  }
+  const confirm = createConfirm({ get: () => null }, () => channel)
+  assert.equal(await confirm.ask({ agent: {}, evidence: EVIDENCE }), 'accept')
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].questions[0].options.length, 2)
+  assert.equal(asked[0].questions[0].header, 'Transformer in Transformer')
+})
+
+test('an unanswered dialog is a skip, a chosen refusal is a reject', async () => {
+  const build = selected => createConfirm({ get: () => null }, () => ({ ask: async () => ({ answers: [{ id: 'transformer-in-transformer', selected }] }) }))
+  assert.equal(await build([]).ask({ agent: {}, evidence: EVIDENCE }), 'skip')
+  assert.equal(await build(['不写入']).ask({ agent: {}, evidence: EVIDENCE }), 'reject')
+})
+
+test('without an injected channel the ruling is unattended, never a silent skip', async () => {
+  // ctx.get() throws for a service the plugin did not inject; the old code let
+  // that error fall through as "skip", so the first table was never written.
+  const confirm = createConfirm({ get: () => { throw new Error('cannot get property "userQuestions" without inject') } })
+  assert.equal(await confirm.ask({ agent: {}, evidence: EVIDENCE }), 'unattended')
+})
+
 test('never injected twice', async () => {
   const { run } = host()
   const first = await run([user('伦理如何规范算法？')])
@@ -162,6 +204,69 @@ test('first table without an inversion asks whether to write, not whether to cor
   assert.equal(english.accept, 'Adopt correction')
 })
 
+test('a route the host refuses does not stop the others from mounting', () => {
+  const routes = []
+  const uiCtx = {
+    get: () => null,
+    effect: fn => fn(),
+    connection: { fetch: { register: route => {
+      if (route.path.endsWith('/reset')) throw new Error('exact Fetch route is already registered')
+      routes.push(route)
+    } } }
+  }
+  const ctx = { on: () => () => {}, get: () => null, effect: fn => fn(), inject: (names, callback) => callback(uiCtx) }
+  apply(ctx, { storageDir: tempDir(), srlEndpoint: 'http://127.0.0.1:9' })
+  assert.deepEqual(routes.map(route => route.path.split('/').pop()).sort(), ['confirm', 'rollback', 'srl', 'srl-state', 'state', 'update'])
+})
+
+test('the panel routes are served on the host web server', async () => {
+  const registrations = []
+  const uiCtx = {
+    get: () => null,
+    effect: fn => fn(),
+    webServer: { register: options => { registrations.push(options); return () => {} } }
+  }
+  const ctx = { on: () => () => {}, get: () => null, effect: fn => fn(), inject: (names, callback) => callback(uiCtx) }
+  apply(ctx, { storageDir: tempDir(), srlEndpoint: 'http://127.0.0.1:9' })
+  // One exact registration per route, on the host web server.
+  assert.equal(registrations.length, 7)
+  for (const item of registrations) {
+    assert.equal(item.kind, 'exact')
+    assert.equal(item.auth, 'required')
+  }
+  assert.deepEqual(registrations.map(item => item.path).sort(), [
+    '/api/transformer-in-transformer/confirm', '/api/transformer-in-transformer/reset',
+    '/api/transformer-in-transformer/rollback', '/api/transformer-in-transformer/srl',
+    '/api/transformer-in-transformer/srl-state', '/api/transformer-in-transformer/state',
+    '/api/transformer-in-transformer/update'
+  ])
+  const status = registrations.find(item => item.path === '/api/transformer-in-transformer/srl-state')
+  const res = { statusCode: 0, headers: {}, setHeader(name, value) { this.headers[name] = value }, end(body) { this.body = body } }
+  await status.handler({ method: 'GET', url: '/api/transformer-in-transformer/srl-state', headers: {} }, res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['content-type'].includes('application/json'), true)
+  const body = JSON.parse(res.body)
+  assert.equal(body.ok, true)
+  assert.equal(typeof body.srl, 'object')
+})
+
+test('apply never reads a service by property without inject', () => {
+  // Cordis throws on plain property access for a service it did not inject; an
+  // unguarded ctx.connection read used to kill the whole plugin at load.
+  const ctx = new Proxy({
+    on: () => () => {},
+    effect: fn => fn(),
+    get: () => null,
+    inject: () => {}
+  }, {
+    get(target, name) {
+      if (name in target) return target[name]
+      throw new Error(`cannot get property "${String(name)}" without inject`)
+    }
+  })
+  assert.doesNotThrow(() => apply(ctx, { storageDir: tempDir(), srlEndpoint: 'http://127.0.0.1:9' }))
+})
+
 test('apply registers the kernel and the session reclaimer, no tool, no prompt; routes follow the connection service', () => {
   const events = []
   const routes = []
@@ -176,14 +281,14 @@ test('apply registers the kernel and the session reclaimer, no tool, no prompt; 
     inject: (names, callback) => { injects.push(names); callback(uiCtx) }
   }
   apply(ctx, { storageDir: tempDir(), srlEndpoint: 'http://127.0.0.1:9' })
-  assert.deepEqual(events, ['agent/pre-step', 'session/disposed', 'internal/service'])
-  assert.deepEqual(injects, [['connection']])
+  assert.deepEqual(events, ['agent/pre-step', 'session/disposed', 'internal/service', 'internal/service'])
+  assert.deepEqual(injects, [['userQuestions'], ['webServer'], ['connection']])
   assert.deepEqual(routes.map(route => `${route.methods[0]} ${route.path}`).sort(), [
-    'GET /api/transformer-in-transformer/srl', 'GET /api/transformer-in-transformer/state', 'POST /api/transformer-in-transformer/confirm', 'POST /api/transformer-in-transformer/reset', 'POST /api/transformer-in-transformer/rollback',
+    'GET /api/transformer-in-transformer/srl-state', 'GET /api/transformer-in-transformer/state', 'POST /api/transformer-in-transformer/confirm', 'POST /api/transformer-in-transformer/reset', 'POST /api/transformer-in-transformer/rollback',
     'POST /api/transformer-in-transformer/srl', 'POST /api/transformer-in-transformer/update'
   ])
   // A host without a browser carrier still gets the kernel.
   const bare = []
   apply({ on: event => bare.push(event), get: () => null }, undefined ?? { storageDir: tempDir() })
-  assert.deepEqual(bare, ['agent/pre-step', 'session/disposed', 'internal/service'])
+  assert.deepEqual(bare, ['agent/pre-step', 'session/disposed', 'internal/service', 'internal/service'])
 })

@@ -387,7 +387,7 @@ window.__ModuleLoader__.load({
         if (srlState !== 'starting') return undefined
         const timer = setInterval(async () => {
           try {
-            const next = (await call('srl')).srl
+            const next = (await call('srl-state')).srl
             if (!alive.current) return
             setData(prev => (prev ? { ...prev, srl: next } : prev))
           } catch (_) {}

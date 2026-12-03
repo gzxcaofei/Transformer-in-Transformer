@@ -36,8 +36,20 @@ export function apply(ctx, config) {
   if (settings.srl) void srl.start()
 
   const service = createService({ store, storageDir })
+  // The ruling dialog lives on the host's question channel. Resolve it the way
+  // the routes resolve the connection: ctx.get() throws without inject.
+  let questions = null
+  if (typeof ctx.inject === 'function') {
+    try { ctx.inject(['userQuestions'], uiCtx => {
+      questions = uiCtx?.userQuestions ?? null
+      store.log({ event: questions ? 'questions-ready' : 'questions-missing' })
+    }) } catch (error) {
+      store.log({ event: 'questions-unavailable', reason: String(error?.message || error) })
+    }
+  }
+  const confirm = createConfirm(ctx, () => questions)
   // Outermost listener: the table closes the input after every other context.
-  ctx.on('agent/pre-step', createPreStepHandler({ ctx, service, confirm: createConfirm(ctx) }), true)
+  ctx.on('agent/pre-step', createPreStepHandler({ ctx, service, confirm }), true)
 
   // A deleted conversation leaves the memory with it. Disposal also happens
   // when a session is merely unloaded or the app shuts down, so only reclaim
@@ -83,33 +95,112 @@ export function apply(ctx, config) {
     }
   }
 
-  // The panel routes follow the connection service: they appear when it mounts
-  // and go when it goes. Without a browser carrier the kernel still runs.
-  const mounted = new Set()
-  const mount = scope => {
+  // The panel routes are exact paths on the host web server, auth required --
+  // the shape 0.6 shipped and this host serves. The connection registry is
+  // kept only for hosts that predate webServer.
+  const readBody = req => new Promise((resolve, reject) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+  const reply = (res, status, headers, body) => {
     try {
-      const connection = scope?.connection ?? (typeof scope?.get === 'function' ? scope.get('connection') : null)
-      if (!connection?.fetch?.register) return false
-      let added = 0
-      for (const route of createRoutes(scope, { service, storageDir, srl })) {
-        const key = `${route.methods?.[0] || 'GET'} ${route.path}`
-        if (mounted.has(key)) continue
-        mounted.add(key)
-        added += 1
-        if (typeof scope.effect === 'function') scope.effect(() => connection.fetch.register(route), `transformer-in-transformer: ${route.path}`)
-        else connection.fetch.register(route)
-      }
-      if (added) store.log({ event: 'routes-mounted', count: mounted.size })
-      return true
-    } catch (error) {
-      store.log({ event: 'routes-failed', error: String(error?.message || error) })
+      res.statusCode = status
+      for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
+      res.end(body)
+    } catch {}
+  }
+  let webMounted = false
+  const mountWeb = scope => {
+    const server = scope?.webServer
+    if (!server || typeof server.register !== 'function' || webMounted) return false
+    let routes = []
+    try { routes = createRoutes(scope, { service, storageDir, srl }) } catch (error) {
+      store.log({ event: 'routes-failed', transport: 'webServer', error: String(error?.message || error) })
       return false
     }
+    const handlerFor = route => async (req, res) => {
+      try {
+        const url = new URL(req.url || route.path, 'http://localhost')
+        const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req)
+        const headers = new Headers()
+        for (const [name, value] of Object.entries(req.headers || {})) {
+          if (value === undefined || value === null) continue
+          headers.set(name, Array.isArray(value) ? value.join(', ') : String(value))
+        }
+        const request = new Request(url, { method: req.method, headers, ...(body === undefined ? {} : { body }) })
+        const response = await route.fetch(request)
+        const text = await response.text()
+        const out = { 'content-type': response.headers.get('content-type') || 'application/json' }
+        const cache = response.headers.get('cache-control')
+        if (cache) out['cache-control'] = cache
+        reply(res, response.status, out, text)
+      } catch (error) {
+        store.log({ event: 'route-error', handler: 'webServer', error: String(error?.stack || error) })
+        reply(res, 500, { 'content-type': 'application/json' }, JSON.stringify({ ok: false, code: 'INTERNAL' }))
+      }
+    }
+    let added = 0
+    const disposers = []
+    for (const route of routes) {
+      try {
+        // Register directly: an effect owned by an injected scope can be disposed
+        // as soon as the callback returns, leaving the table empty.
+        disposers.push(server.register({ kind: 'exact', path: route.path, auth: 'required', handler: handlerFor(route) }))
+        added += 1
+      } catch (error) {
+        store.log({ event: 'route-failed', path: route.path, error: String(error?.message || error) })
+      }
+    }
+    if (typeof ctx.on === 'function') {
+      ctx.on('dispose', () => { for (const dispose of disposers) { try { dispose() } catch {} } })
+    }
+    webMounted = added > 0
+    if (webMounted) store.log({ event: 'routes-mounted', transport: 'webServer', count: added })
+    return webMounted
+  }
+  if (typeof ctx.inject === 'function') {
+    try { ctx.inject(['webServer'], uiCtx => { mountWeb(uiCtx) }) } catch (error) {
+      store.log({ event: 'routes-unavailable', transport: 'webServer', reason: String(error?.message || error) })
+    }
+  }
+  if (typeof ctx.on === 'function') ctx.on('internal/service', (name, value) => { if (name === 'webServer') mountWeb(value) })
+
+  const mounted = new Set()
+  const mount = scope => {
+    // The web server already serves the same routes; do not double-register.
+    if (webMounted) return true
+    let connection = null
+    try {
+      connection = scope?.connection ?? (typeof scope?.get === 'function' ? scope.get('connection') : null)
+    } catch (error) {
+      // ctx.get() without inject throws by design; the carrier is not here yet.
+      store.log({ event: 'routes-unavailable', reason: String(error?.message || error) })
+      return false
+    }
+    if (!connection?.fetch?.register) return false
+    let added = 0
+    for (const route of createRoutes(scope, { service, storageDir, srl })) {
+      const key = `${route.methods?.[0] || 'GET'} ${route.path}`
+      if (mounted.has(key)) continue
+      try {
+        const register = () => connection.fetch.register(route)
+        if (typeof scope.effect === 'function') scope.effect(register, `transformer-in-transformer: ${route.path}`)
+        else register()
+        mounted.add(key)
+        added += 1
+      } catch (error) {
+        // One route the host refuses must not hide the others from the panel.
+        store.log({ event: 'route-failed', path: route.path, error: String(error?.message || error) })
+      }
+    }
+    if (added) store.log({ event: 'routes-mounted', count: mounted.size })
+    return true
   }
   if (typeof ctx.inject === 'function') ctx.inject(['connection'], uiCtx => { mount(uiCtx) })
   else store.log({ event: 'routes-unavailable', reason: 'ctx.inject is missing' })
-  // Cordis announces late services; catch the connection service whenever it appears.
+  // Cordis announces late services; a plain ctx.connection access throws without
+  // inject, so the connection service arrives through the callback or this event only.
   if (typeof ctx.on === 'function') ctx.on('internal/service', (name, value) => { if (name === 'connection') mount(value) })
-  // Already composed (plugins can be loaded after the carrier).
-  mount(ctx)
 }

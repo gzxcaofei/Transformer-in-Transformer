@@ -1,8 +1,9 @@
 // HTTP routes of the settings panel.
 //
-// They are registered on the host's connection service: the same Host/Origin
-// fence and browser session that protect every other /api call apply here, so
-// another web page cannot read or clear the memory.
+// They are registered on the host's web server (`ctx.webServer`, prefix
+// mount) with `auth: "required"`, so the same Host/Origin fence and browser
+// session that protect every other /api call apply here. Older hosts that only
+// expose the connection service still get them through `connection.fetch`.
 
 import { describeEvidence } from './confirm.js'
 import { ExtractError, extractCorpus } from './extract.js'
@@ -94,8 +95,9 @@ export function createRoutes(ctx, { service, storageDir, srl = null }) {
       else await srl.stop()
       return json({ ok: true, srl: srlState() })
     },
-    // Polled by the panel while the service is installing or starting.
-    'GET srl': async () => json({ ok: true, srl: srlState() }),
+    // Polled by the panel while the service is installing or starting. The path
+    // must differ from "POST srl": the host keys routes by their exact path.
+    'GET srl-state': async () => json({ ok: true, srl: srlState() }),
     'POST update': async request => {
       const body = await bodyOf(request)
       const ids = strings(body.sessions)
